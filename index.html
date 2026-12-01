@@ -120,12 +120,14 @@
   .mat-choice.sel.done{ background:var(--success-bg); border-color:var(--success); color:var(--success); font-weight:600; }
   .mat-choice.sel.partial{ background:#fbeeee; border-color:var(--accent); color:var(--accent-bright); font-weight:600; }
   .mat-choice.sel.na{ background:#efece6; border-color:var(--text-dim); color:var(--text-dim); font-weight:600; }
+  .mat-choice.sel.no{ background:#f8eaea; border-color:var(--danger); color:var(--danger); font-weight:600; }
   .mat-reason{ margin-top:10px; }
   .mat-reason label{ font-size:10px; color:var(--danger); text-transform:uppercase; letter-spacing:0.05em; display:block; margin-bottom:4px; }
   .mat-reason textarea{ width:100%; background:var(--bg-elevated); border:1px solid var(--border-light); color:var(--text); padding:8px 10px; border-radius:6px; font-family:'IBM Plex Mono',monospace; font-size:12px; min-height:36px; resize:vertical; }
   .mat-reason.active textarea{ border-color:var(--danger); }
   .mat-badge.na{ background:var(--bg-elevated); color:var(--text-faint); border-color:var(--border-light); }
   .mat-badge.partial{ background:#fbeeee; color:var(--accent-bright); border-color:var(--accent); }
+  .mat-badge.no{ background:#f8eaea; color:var(--danger); border-color:var(--danger); }
   .mat-name::after{ content:' \24D8'; color:var(--text-faint); font-size:11px; }
 
   .sign-card{ background:var(--bg-card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-top:16px; }
@@ -240,11 +242,39 @@ const DEFAULT_EMAIL_ENDPOINT = 'https://formspree.io/f/meeydjdj';
 
 // Shared material catalogue — used regardless of which room is being closed.
 // Edit total/instruction here to match the real inventory and storage spots.
-const MAT_CHOICES = [
-  { id:'done',    label:'Alles opgeruimd' },
-  { id:'partial', label:'Deels blijven staan' },
-  { id:'na',      label:'Niet gebruikt' },
-];
+// Alle mogelijke keuzes voor een materiaalitem. 'outcome' bepaalt hoe een
+// keuze meetelt:
+//   done    = uitgevoerd, telt mee in de score
+//   planned = bewust blijven staan (afgesproken), telt mee in de score
+//   issue   = aandachtspunt: telt NIET mee en gaat met reden in de mail
+//   na      = niet van toepassing, valt buiten de score
+// 'reason:true' maakt het redenvakje verplicht voor die keuze.
+const MAT_CHOICE_DEFS = {
+  'done':         { label:'Alles opgeruimd',     badge:'Opgeruimd', tone:'done',    outcome:'done' },
+  'partial':      { label:'Deels blijven staan', badge:'Deels',     tone:'partial', outcome:'planned', reason:true,
+                    reasonLabel:'Wat blijft staan en waarom? (verplicht om te kunnen indienen)',
+                    reasonHint:'bv. 20 stoelen blijven staan voor het event van morgen' },
+  'na':           { label:'Niet gebruikt',       badge:'n.v.t.',    tone:'na',      outcome:'na' },
+  'fill-yes':     { label:'Ja',                  badge:'Ja',        tone:'done',    outcome:'done' },
+  'fill-partial': { label:'Gedeeltelijk',        badge:'Deels',     tone:'partial', outcome:'issue', reason:true,
+                    reasonLabel:'Waarom maar gedeeltelijk? (verplicht om te kunnen indienen)',
+                    reasonHint:'bv. geen voorraad meer in de kelder' },
+  'fill-no':      { label:'Nee',                 badge:'Nee',       tone:'no',      outcome:'issue', reason:true,
+                    reasonLabel:'Waarom niet? (verplicht om te kunnen indienen)',
+                    reasonHint:'Korte reden\u2026' },
+};
+
+// Standaardkeuzes (opruimen). Een materiaalitem kan er via 'choices' een
+// ander setje aan hangen, bv. FILL_CHOICES voor aanvullen.
+const MAT_CHOICES = ['done','partial','na'];
+const FILL_CHOICES = ['fill-yes','fill-partial','fill-no'];
+
+function matChoiceDef(id){ return MAT_CHOICE_DEFS[id] || null; }
+function matChoiceIds(m){ return (m && m.choices) || MAT_CHOICES; }
+function matOutcome(key){
+  const def = matChoiceDef(state.materialStatus[key]);
+  return def ? def.outcome : '';
+}
 
 // Gedeelde materiaallijst — telt per event, niet per zaal.
 // Geen aantallen: de sluiter kiest per item bewust een status.
@@ -265,6 +295,10 @@ const SKYBOX_MATERIAL = [
   { id:'techniek', name:'Microfoon & andere technische stuff',
     instruction:'Micro in houten bakje samen met al de andere kaskes enz.',
     storage:'Of in de kast, of klaarzetten voor morgen.' },
+  { id:'vatenfrigo', name:'Vatenfrigo aangevuld', choices:FILL_CHOICES,
+    instruction:'Hier passen 4 vaten in!' },
+  { id:'frigo', name:'Frigo aangevuld', choices:FILL_CHOICES,
+    instruction:'Juist en netjes aanvullen.' },
 ];
 
 const KING_MATERIAL = SKYBOX_MATERIAL;
@@ -545,10 +579,10 @@ function itemKey(roomId, sectionId, idx){ return roomId + '|' + sectionId + ':' 
 function matKey(roomId, matId){ return roomId + '|mat:' + matId; }
 function isItemResolved(key){ return !!state.checked[key] || !!state.na[key] || (state.itemReasons[key]||'').trim().length > 0; }
 function isMaterialResolved(key){
-  const st = state.materialStatus[key];
-  if (st === 'done' || st === 'na') return true;
-  if (st === 'partial') return (state.materialReasons[key]||'').trim().length > 0;
-  return false;
+  const def = matChoiceDef(state.materialStatus[key]);
+  if (!def) return false;
+  if (def.reason) return (state.materialReasons[key]||'').trim().length > 0;
+  return true;
 }
 
 // "Afgehandeld" (hierboven) bepaalt of je verder mag: een reden opgeven
@@ -563,11 +597,12 @@ function isItemDone(key){
   if (state.na[key]) return false;
   return !!state.checked[key] || hasItemReason(key);
 }
-function isMaterialCounted(key){ return state.materialStatus[key] !== 'na'; }
+function isMaterialCounted(key){ return matOutcome(key) !== 'na'; }
 function isMaterialDone(key){
-  const st = state.materialStatus[key];
-  // 'partial' = bewust blijven staan, in overleg. Dat is geen tekort.
-  return st === 'done' || st === 'partial';
+  const o = matOutcome(key);
+  // 'planned' = bewust blijven staan, in overleg. Dat is geen tekort.
+  // 'issue' (gedeeltelijk / nee bij aanvullen) telt wel als tekort.
+  return o === 'done' || o === 'planned';
 }
 
 function selectedRooms(){ return state.rooms.map(id => ROOMS.find(r => r.id === id)).filter(Boolean); }
@@ -850,16 +885,18 @@ async function submitChecklist(){
   rooms.forEach(r => {
     getMaterialForRoom(r.id).forEach(m => {
       const key = matKey(r.id, m.id);
-      const st = state.materialStatus[key];
+      const def = matChoiceDef(state.materialStatus[key]);
+      const outcome = def ? def.outcome : '';
       const prefix = multi ? r.name + ' \u2014 ' : '';
-      if (st === 'na'){
+      const reason = (state.materialReasons[key]||'').trim();
+      if (outcome === 'na'){
         naList.push(prefix + m.name + ' (niet gebruikt)');
-      } else if (st === 'partial'){
+      } else if (outcome === 'planned'){
         // Bewuste keuze, geen probleem: apart houden van de echte aandachtspunten.
-        const reason = (state.materialReasons[key]||'').trim();
         planned.push({ label: prefix + m.name, reason: reason || '(geen toelichting)' });
-      } else if (st !== 'done'){
-        const reason = (state.materialReasons[key]||'').trim();
+      } else if (outcome === 'issue'){
+        exceptions.push({ label: prefix + m.name + ': ' + def.label, reason: reason || '(geen reden opgegeven)' });
+      } else if (outcome !== 'done'){
         exceptions.push({ label: prefix + m.name + ' (geen status gekozen)', reason: reason || '(geen reden opgegeven)' });
       }
     });
@@ -998,8 +1035,9 @@ function renderMaterialPage(page){
     const st = state.materialStatus[key] || '';
     const isOpen = !!state.openMaterial[key];
     const reason = state.materialReasons[key] || '';
-    const badge = st === 'done' ? 'Opgeruimd' : st === 'partial' ? 'Deels' : st === 'na' ? 'n.v.t.' : 'Kies';
-    const badgeCls = st === 'done' ? 'full' : st === 'partial' ? 'partial' : st === 'na' ? 'na' : '';
+    const def = matChoiceDef(st);
+    const badge = def ? def.badge : 'Kies';
+    const badgeCls = def ? (def.tone === 'done' ? 'full' : def.tone) : '';
     rowsHtml += `
       <div class="mat-row">
         <div class="mat-head" data-mat-toggle="${key}">
@@ -1008,12 +1046,12 @@ function renderMaterialPage(page){
         </div>
         ${isOpen && (m.instruction || m.storage) ? `<div class="mat-instruction">${m.instruction ? escapeHtml(m.instruction) : ''}${m.storage ? `<div class="mat-storage" ${m.instruction ? '' : 'style="margin-top:0; padding-top:0; border-top:none;"'}><span>Opbergen</span> ${escapeHtml(m.storage)}</div>` : ''}</div>` : ''}
         <div class="mat-choices">
-          ${MAT_CHOICES.map(c => `<div class="mat-choice ${st===c.id ? 'sel ' + c.id : ''}" data-mat-set="${key}" data-mat-val="${c.id}">${c.label}</div>`).join('')}
+          ${matChoiceIds(m).map(cid => { const c = MAT_CHOICE_DEFS[cid]; return `<div class="mat-choice ${st===cid ? 'sel ' + c.tone : ''}" data-mat-set="${key}" data-mat-val="${cid}">${escapeHtml(c.label)}</div>`; }).join('')}
         </div>
-        ${st === 'partial' ? `
+        ${(def && def.reason) ? `
         <div class="mat-reason ${reason.trim() ? 'active' : ''}">
-          <label>Wat blijft staan en waarom? (verplicht om te kunnen indienen)</label>
-          <textarea data-mat-reason="${key}" placeholder="bv. 20 stoelen blijven staan voor het event van morgen">${escapeHtml(reason)}</textarea>
+          <label>${escapeHtml(def.reasonLabel)}</label>
+          <textarea data-mat-reason="${key}" placeholder="${escapeAttr(def.reasonHint)}">${escapeHtml(reason)}</textarea>
         </div>` : ''}
       </div>`;
   });
